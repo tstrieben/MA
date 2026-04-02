@@ -1,0 +1,160 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r}
+library(dplyr)
+library(tidyr)
+```
+
+
+```{r}
+data = read.csv("bounding_boxes_lv95.csv")
+
+data_missing = read.csv("missing_coords.csv")
+
+orthofotos_coord = read.csv("Orthofotos_Kacheln.csv")
+
+orthofotos_coord_old = read.csv("alte_kacheln.csv")
+
+data = subset(data, vertex_ind > 0)
+
+data = data %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing %>% 
+  mutate(id = ceiling(row_number()/4))
+
+data_missing = data_missing %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing[data_missing$tile_key != "",]
+
+data_all = rbind(data, data_missing) %>% 
+  mutate(id = row_number())
+```
+
+
+```{r}
+orthofotos_coord = subset(orthofotos_coord,distance > 0)
+
+orthofotos_coord = orthofotos_coord %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+
+alte_kacheln = subset(orthofotos_coord_old, distance > 0)
+
+alte_kacheln = alte_kacheln %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+```
+
+Here, we will separate the orthophotos into squares of 640x640 pixels. This is done by splitting the 10 000x10 000 sized images into squares of 500x500. A buffer of 140 is then added. The direction of this buffer is generally 70 in every direction. For the subtiles which are located along an edge or corner of the orthophoto tile, this buffer is extended the full 140 towards the center of the image. The code for this runs in the chunk below.
+
+Beneath, the coordinates of the identified roundabouts are then converted to relative values within the individual squares. 
+
+```{r}
+for (i in 5930) {
+  kacheln_2571_1105 = data.frame(matrix(NA, nrow = 20*20))
+  
+  kreisel_2571_1105 = data.frame()
+  
+  xmin = orthofotos_coord$x1[i]
+  xmax = orthofotos_coord$x2[i]
+  ymin = orthofotos_coord$y2[i]
+  ymax = orthofotos_coord$y1[i]
+  
+  for (a in 1:20) {
+    for (b in 1:20) {
+      if ((a == 1) && (b == 1)) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + 160 + 500
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - 160 - 500
+      } else if ((a == 20) && (b == 1)) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmax - 160 - 500
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmax
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - 160 - 500
+      } else if ((a == 1) && (b == 20)) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymin
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + 160 + 500
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymin + 160 + 500
+      } else if ((a == 20) && (b == 20)) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmax - 160 - 500
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymin + 160 + 500
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmax
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymin
+      } else if (a == 1) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax - (500-70)*(b-1)
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + 160 + 500
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - (500+70)*b
+      } else if (a == 20) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmax - 500 - 160
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax - (500-70)*(b-1)
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmax
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - (500+70)*b
+      } else if (b == 1) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin + (500+70)*(a-1)
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + (500+70)*a
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - 500 - 160
+      } else if (b == 20) {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin + (500+70)*(a-1)
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymin + (500+160)
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + (500+70)*a
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymin
+      } else {
+        kacheln_2571_1105$x1[20*(b-1)+a] = xmin + (500-70)*(a-1)
+        kacheln_2571_1105$y1[20*(b-1)+a] = ymax - (500-70)*(b-1)
+        kacheln_2571_1105$x2[20*(b-1)+a] = xmin + (500+70)*a
+        kacheln_2571_1105$y2[20*(b-1)+a] = ymax - (500+70)*b
+      }
+      
+      
+    }
+  }
+  
+  for (k in 1:nrow(kacheln_2571_1105)) {
+    z = 1
+          for (x in 1:nrow(data_all)) {
+            if ((data_all$x1[x] >= kacheln_2571_1105$x1[k]) && (data_all$x2[x] <= kacheln_2571_1105$x2[k]) && (data_all$y1[x] <= kacheln_2571_1105$y1[k]) && (data_all$y2[x] >= kacheln_2571_1105$y2[k])) {
+              kreisel_2571_1105[z,1:6] = data_all[x,1:6]
+              
+              kreisel_2571_1105[z,2] = (kreisel_2571_1105[z,2] - kacheln_2571_1105$x1[k])/640
+              kreisel_2571_1105[z,3] = (kreisel_2571_1105[z,3] - kacheln_2571_1105$y2[k])/640
+              kreisel_2571_1105[z,4] = (kreisel_2571_1105[z,4] - kacheln_2571_1105$x1[k])/640
+              kreisel_2571_1105[z,5] = (kreisel_2571_1105[z,5] - kacheln_2571_1105$y2[k])/640
+              
+              
+              
+              z = z+1
+            }
+          }
+        }
+}
+```
+
+
+```{r}
+data_proc = merge(data,ortho)
+tile_req = unique(data_proc$tile_key)
+
+ortho_req = merge(ortho, data)
+
+ortho_req = ortho_req[,1:3]
+
+ortho_req = unique(ortho_req)
+```
+
+
+```{r}
+write.csv(data,"known_osm.csv", row.names = FALSE)
+write.csv(data_missing,"data_missing.csv",row.names = FALSE)
+```
+
