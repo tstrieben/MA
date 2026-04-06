@@ -1,0 +1,298 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r}
+library(dplyr)
+library(tidyr)
+rm(list = ls(all.names = TRUE))
+```
+
+
+```{r}
+data = read.csv("bounding_boxes_lv95.csv")
+
+data_missing = read.csv("missing_coords.csv")
+
+orthofotos_coord = read.csv("Orthofotos_Kacheln.csv")
+
+orthofotos_coord_old = read.csv("alte_kacheln.csv")
+
+data = subset(data, vertex_ind > 0)
+
+data = data %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing %>% 
+  mutate(id = ceiling(row_number()/4))
+
+data_missing = data_missing %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing[data_missing$tile_key != "",]
+
+data_all = rbind(data, data_missing) %>% 
+  mutate(id = row_number())
+
+rm(data, data_missing)
+```
+
+
+```{r}
+neue_kacheln = subset(orthofotos_coord,distance > 0)
+
+neue_kacheln = neue_kacheln %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+
+alte_kacheln = subset(orthofotos_coord_old, distance > 0)
+
+alte_kacheln = alte_kacheln %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+
+rm(orthofotos_coord, orthofotos_coord_old)
+```
+
+Here, we select the new Orthofotos which contain roundabouts. This greatly reduces the amount of data needed for further steps.
+
+```{r}
+y=1
+neue_kacheln$kreisel = 0
+for (i in 1:nrow(neue_kacheln)) {
+  progress = 100 * (i/42684)
+  for (x in 1:nrow(data_all)) {
+    if ((neue_kacheln$x1[i] < data_all$x1[x]) && (neue_kacheln$x2[i] > data_all$x2[x]) && (neue_kacheln$y2[i] < data_all$y2[x]) && (neue_kacheln$y1[i] > data_all$y1[x])) {
+      neue_kacheln$kreisel[i] = 1
+    }
+  }
+    y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+
+neue = subset(neue_kacheln, kreisel == 1)
+
+neue = neue[,1:7]
+
+rm(neue_kacheln)
+```
+
+Here, we do the same thing for the older Orthofotos:
+
+```{r}
+y=1
+alte_kacheln$kreisel = 0
+for (i in 1:nrow(alte_kacheln)) {
+  progress = 100 * (i/3412)
+  for (x in 1:nrow(data_all)) {
+    if ((alte_kacheln$x1[i] < data_all$x1[x]) && (alte_kacheln$x2[i] > data_all$x2[x]) && (alte_kacheln$y2[i] < data_all$y2[x]) && (alte_kacheln$y1[i] > data_all$y1[x])) {
+      alte_kacheln$kreisel[i] = 1
+    }
+  }
+    y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+
+alte = subset(alte_kacheln, kreisel == 1)
+
+alte = alte[,1:7]
+
+rm(alte_kacheln)
+```
+
+Next, we add the old orthofoto tile keys to the dataset:
+
+```{r}
+for (i in 1:nrow(data_all)) {
+    progress = 100 * (i/3491)
+    print(progress)
+  for (x in 1:nrow(alte)) {
+    if ((data_all$x1[i] > alte$x1[x]) && (data_all$x2[i] < alte$x2[x]) && (data_all$y1[i] < alte$y1[x]) && (data_all$y2[i] > alte$y2[x])) {
+      data_all$tile_keya[i] = alte$tile_key[x]
+    }
+  }
+}
+```
+
+
+Next, we will determine the confirmed subtiles which are 640x640 pixels. This means the tile itself is 64x64 meters, centered on the centroid of the bounding box. The centroid is found first, from which 32 meters are extended in either direction.
+
+```{r}
+for (i in 1:nrow(data_all)) {
+  data_all$xrange[i] = data_all$x2[i] - data_all$x1[i]
+  data_all$yrange[i] = data_all$y1[i] - data_all$y2[i]
+  data_all$xc[i] = (data_all$x1[i] + data_all$x2[i])/2
+  data_all$yc[i] = (data_all$y1[i] + data_all$y2[i])/2
+  data_all$shiftx[i] = max((sample(1:64,1) - (data_all$xrange[i]/2)),0)
+  data_all$shifty[i] = max((sample(1:64,1) - (data_all$yrange[i]/2)),0)
+}
+
+kachel = data.frame(matrix(NA, nrow = nrow(data_all)))
+
+for (x in 1:nrow(data_all)) {
+    kachel$obj[x] = 1
+    kachel$x1[x] = data_all$xc[x] - data_all$xrange[x]/2 - data_all$shiftx[x]
+    kachel$y1[x] = data_all$yc[x] + data_all$yrange[x]/2 + data_all$shifty[x]
+    kachel$x2[x] = data_all$xc[x] + data_all$xrange[x]/2 + (64 - (data_all$shiftx[x] + data_all$xrange[x]/2))
+    kachel$y2[x] = data_all$yc[x] - data_all$yrange[x]/2 - (64 - (data_all$shifty[x] + data_all$yrange[x]/2))
+    kachel$tile_key[x] = data_all$tile_key[x]
+    kachel$tile_keya[x] = data_all$tile_keya[x]
+}
+
+kachel = kachel[,2:8]
+```
+
+Now, the kachel are allocated to their respective ortho_tiles and the proportional dimensions of the kachel are given, so that the program can extract the exact image from the provided orthofotos.
+
+```{r}
+y=1
+for (i in 1:nrow(kachel)) {
+  progress = 100 * (i/3491)
+  for (x in 1:nrow(neue)) {
+    if (neue$tile_key[x] == kachel$tile_key[i]) {
+      kachel$X1[i] = (kachel$x1[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel$X2[i] = (kachel$x2[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel$Y1[i] = (kachel$y1[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+      kachel$Y2[i] = (kachel$y2[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+    }
+  }
+  y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+```
+
+The same process is done for the older Orthofotos:
+
+```{r}
+y=1
+for (i in 1:nrow(kachel)) {
+  progress = 100 * (i/3491)
+  for (x in 1:nrow(alte)) {
+    if (alte$tile_key[x] == kachel$tile_keya[i]) {
+      kachel$X1a[i] = (kachel$x1[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel$X2a[i] = (kachel$x2[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel$Y1a[i] = (kachel$y1[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+      kachel$Y2a[i] = (kachel$y2[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+    }
+  }
+  y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+
+kachel_edited = subset(kachel, X1 > -0.1)
+kachel_edited = subset(kachel_edited, X1a > -0.1)
+kachel_edited = subset(kachel_edited, X2 < 1.1)
+kachel_edited = subset(kachel_edited, X2a < 1.1)
+kachel_edited = subset(kachel_edited, Y1 < 1.1)
+kachel_edited = subset(kachel_edited, Y1a < 1.1)
+kachel_edited = subset(kachel_edited, Y2 > -0.1)
+kachel_edited = subset(kachel_edited, Y2a > -0.1)
+```
+
+Then, those which are slightly outside the orthofoto are corrected such that the edge of the tile aligns with the edge of the orthofoto:
+
+```{r}
+for (x in 1:nrow(kachel_edited)) {
+  if (kachel_edited$X1[x] < 0) {
+    shift = kachel_edited$X1[x] * (-1)
+    kachel_edited$X1[x] = kachel_edited$X1[x] + shift
+    kachel_edited$X2[x] = kachel_edited$X2[x] + shift
+  } else if (kachel_edited$X2[x] > 1) {
+    shift = kachel_edited$X2[x] - 1
+    kachel_edited$X1[x] = kachel_edited$X1[x] - shift
+    kachel_edited$X2[x] = kachel_edited$X2[x] - shift
+  }
+  
+  if (kachel_edited$Y2[x] < 0) {
+    shift = kachel_edited$Y2[x] * (-1)
+    kachel_edited$Y1[x] = kachel_edited$Y1[x] + shift
+    kachel_edited$Y2[x] = kachel_edited$Y2[x] + shift
+  } else if (kachel_edited$Y1[x] > 1) {
+    shift = kachel_edited$Y1[x] - 1
+    kachel_edited$Y1[x] = kachel_edited$Y1[x] - shift
+    kachel_edited$Y2[x] = kachel_edited$Y2[x] - shift
+  }
+  
+  
+    if (kachel_edited$X1a[x] < 0) {
+    shift = kachel_edited$X1a[x] * (-1)
+    kachel_edited$X1a[x] = kachel_edited$X1a[x] + shift
+    kachel_edited$X2a[x] = kachel_edited$X2a[x] + shift
+  } else if (kachel_edited$X2a[x] > 1) {
+    shift = kachel_edited$X2a[x] - 1
+    kachel_edited$X1a[x] = kachel_edited$X1a[x] - shift
+    kachel_edited$X2a[x] = kachel_edited$X2a[x] - shift
+  }
+  
+  if (kachel_edited$Y2a[x] < 0) {
+    shift = kachel_edited$Y2a[x] * (-1)
+    kachel_edited$Y1a[x] = kachel_edited$Y1a[x] + shift
+    kachel_edited$Y2a[x] = kachel_edited$Y2a[x] + shift
+  } else if (kachel_edited$Y1a[x] > 1) {
+    shift = kachel_edited$Y1a[x] - 1
+    kachel_edited$Y1a[x] = kachel_edited$Y1a[x] - shift
+    kachel_edited$Y2a[x] = kachel_edited$Y2a[x] - shift
+  }
+}
+```
+
+
+Finally, we split the large table of data into single text files, which are to be used together with the orthofotos:
+
+```{r}
+kachel_neu = kachel[,6:11]
+kachel_neu = kachel_neu[,-2]
+
+kachel_alt = kachel[,7:15]
+kachel_alt = kachel_alt[,-2:-5]
+
+split_list <- split(kachel_neu, kachel_neu$tile_key)
+
+for (key in names(split_list)) {
+  sub_list <- split_list[[key]]
+  
+  sub_list$tile_key <- 1
+  
+  write.table(
+    sub_list,
+    file = paste0("tile_", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list <- split(kachel_alt, kachel_alt$tile_keya)
+
+for (key in names(split_list)) {
+  sub_list <- split_list[[key]]
+  
+  sub_list$tile_key <- 1
+  
+  write.table(
+    sub_list,
+    file = paste0("tile_", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+```
+
