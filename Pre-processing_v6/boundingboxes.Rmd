@@ -1,0 +1,648 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r}
+library(dplyr)
+library(tidyr)
+rm(list = ls(all.names = TRUE))
+```
+
+
+```{r}
+data = read.csv("bounding_boxes_lv95.csv")
+
+data_missing = read.csv("missing_coords.csv")
+
+orthofotos_coord = read.csv("Orthofotos_Kacheln.csv")
+
+orthofotos_coord_old = read.csv("alte_kacheln.csv")
+
+data = subset(data, vertex_ind > 0)
+
+data = data %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing %>% 
+  mutate(id = ceiling(row_number()/4))
+
+data_missing = data_missing %>% 
+  group_by(id) %>% 
+  summarize(x1 = min(xcoord_2), y1 = max(ycoord_2), x2 = max(xcoord_2), y2 = min(ycoord_2), tile_key = min(tile_key))
+
+data_missing = data_missing[data_missing$tile_key != "",]
+
+data_all = rbind(data, data_missing) %>% 
+  mutate(id = row_number())
+
+rm(data, data_missing)
+```
+
+
+```{r}
+neue_kacheln = subset(orthofotos_coord,distance > 0)
+
+neue_kacheln = neue_kacheln %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+
+alte_kacheln = subset(orthofotos_coord_old, distance > 0)
+
+alte_kacheln = alte_kacheln %>% 
+  group_by(tile_key) %>% 
+  summarize(x1 = min(xcoord), y1 = max(ycoord), x2 = max(xcoord), y2 = min(ycoord), year = min(flight_year), release_year = min(release_key))
+
+rm(orthofotos_coord, orthofotos_coord_old)
+```
+
+Here, we select the new Orthofotos which contain roundabouts. This greatly reduces the amount of data needed for further steps.
+
+```{r eval=FALSE, include=FALSE}
+y=1
+neue_kacheln$kreisel = 0
+for (i in 1:nrow(neue_kacheln)) {
+  progress = 100 * (i/42684)
+  for (x in 1:nrow(data_all)) {
+    if ((neue_kacheln$x1[i] < data_all$xc[x]) && (neue_kacheln$x2[i] > data_all$xc[x]) && (neue_kacheln$y2[i] < data_all$yc[x]) && (neue_kacheln$y1[i] > data_all$yc[x])) {
+      neue_kacheln$kreisel[i] = 1
+    }
+  }
+    y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+
+neue = subset(neue_kacheln, kreisel == 1)
+
+neue = neue[,1:7]
+
+rm(neue_kacheln)
+write.csv(neue, "neue.csv")
+```
+
+Here, we do the same thing for the older Orthofotos:
+
+```{r eval=FALSE, include=FALSE}
+y=1
+alte_kacheln$kreisel = 0
+for (i in 1:nrow(alte_kacheln)) {
+  progress = 100 * (i/3412)
+  for (x in 1:nrow(data_all)) {
+    if ((alte_kacheln$x1[i] < data_all$xc[x]) && (alte_kacheln$x2[i] > data_all$xc[x]) && (alte_kacheln$y2[i] < data_all$yc[x]) && (alte_kacheln$y1[i] > data_all$yc [x])) {
+      alte_kacheln$kreisel[i] = 1
+    }
+  }
+    y=y+1
+  if (y == 100) {
+    print(progress)
+    y=1
+  }
+}
+
+alte = subset(alte_kacheln, kreisel == 1)
+
+alte = alte[,1:7]
+
+rm(alte_kacheln)
+write.csv(alte, "alte.csv")
+```
+
+```{r}
+neue = read.csv("neue.csv")
+alte = read.csv("alte.csv")
+
+neue = neue[,2:8]
+alte = alte[,2:8]
+```
+
+
+Next, we add the old orthofoto tile keys to the dataset:
+
+```{r}
+for (i in 1:nrow(data_all)) {
+    #progress = 100 * (i/3491)
+    #print(progress)
+  for (x in 1:nrow(alte)) {
+    if ((data_all$x1[i] > alte$x1[x]) && (data_all$x2[i] < alte$x2[x]) && (data_all$y1[i] < alte$y1[x]) && (data_all$y2[i] > alte$y2[x])) {
+      data_all$tile_keya[i] = alte$tile_key[x]
+    }
+  }
+}
+```
+
+
+Next, we will determine the confirmed subtiles which are 640x640 pixels. This means the tile itself is 64x64 meters, centered on the centroid of the bounding box. The centroid is found first, from which 32 meters are extended in either direction.
+
+```{r}
+kachel = data.frame(matrix(NA, nrow = nrow(data_all)))
+
+for (i in 1:nrow(data_all)) {
+  data_all$xrange[i] = data_all$x2[i] - data_all$x1[i]
+  data_all$yrange[i] = data_all$y1[i] - data_all$y2[i]
+  data_all$xrel[i] = data_all$xrange[i] / 64
+  data_all$yrel[i] = data_all$yrange[i] / 64
+  data_all$xc[i] = (data_all$x1[i] + data_all$x2[i])/2
+  data_all$yc[i] = (data_all$y1[i] + data_all$y2[i])/2
+  
+  kachel$x1[i] = data_all$xc[i] - 32
+  kachel$y1[i] = data_all$yc[i] + 32
+  kachel$x2[i] = data_all$xc[i] + 32
+  kachel$y2[i] = data_all$yc[i] - 32
+  kachel$tile_key[i] = data_all$tile_key[i]
+  kachel$tile_keya[i] = data_all$tile_keya[i]
+}
+kachel = kachel[,2:7]
+```
+
+We now add the relative coordinates of the bounding boxes to the kachel
+
+```{r}
+kachel$roundx1 = data_all$x1
+kachel$roundx2 = data_all$x2
+kachel$roundy1 = data_all$y1
+kachel$roundy2 = data_all$y2
+```
+
+Now we test to make sure that all of the roundabouts are also fully within their allocated kachel.
+
+```{r}
+kachel$difx1 = kachel$roundx1 - kachel$x1
+kachel$difx2 = kachel$x2 - kachel$roundx2
+kachel$dify1 = kachel$y1 - kachel$roundy1
+kachel$dify2 = kachel$roundy2 - kachel$y2
+```
+
+If the differences are negative, this means that the marked bounding box is too large for a single image to be processed by the model. In this case, the bounding box is reduced to the full size of an image. The hope of this step is that the bounding box was drawn loosely, as roundabouts larger than 64 meters in diameter should be rare. If they are slightly larger than 64m, there remains a chance that a proportion of the roundabout is detected, in which case the model should still be able to process the image.
+
+```{r}
+for (i in 1:nrow(kachel)) {
+  if (kachel$difx1[i] < 0 && kachel$difx2[i] < 0) {
+    kachel$roundx1[i] = kachel$x1[i]
+    kachel$roundx2[i] = kachel$x2[i]
+  }
+  if (kachel$dify1[i] < 0 && kachel$dify2[i] < 0) {
+    kachel$roundy1[i] = kachel$y1[i]
+    kachel$roundy2[i] = kachel$y2[i]
+  }
+}
+
+kachel$difx1 = kachel$roundx1 - kachel$x1
+kachel$difx2 = kachel$x2 - kachel$roundx2
+kachel$dify1 = kachel$y1 - kachel$roundy1
+kachel$dify2 = kachel$roundy2 - kachel$y2
+```
+
+Now, the kachel are allocated to their respective ortho_tiles and the proportional dimensions of the kachel are given, so that the program can extract the exact image from the provided orthofotos.
+
+```{r}
+for (i in 1:nrow(kachel)) {
+  for (x in 1:nrow(neue)) {
+    if (neue$tile_key[x] == kachel$tile_key[i]) {
+      kachel$X1n[i] = (kachel$x1[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel$X2n[i] = (kachel$x2[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel$Y1n[i] = (kachel$y1[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+      kachel$Y2n[i] = (kachel$y2[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+    }
+  }
+}
+```
+
+The same process is done for the older Orthofotos:
+
+```{r}
+for (i in 1:nrow(kachel)) {
+  for (x in 1:nrow(alte)) {
+    if (alte$tile_key[x] == kachel$tile_keya[i]) {
+      kachel$X1a[i] = (kachel$x1[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel$X2a[i] = (kachel$x2[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel$Y1a[i] = (kachel$y1[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+      kachel$Y2a[i] = (kachel$y2[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+    }
+  }
+}
+```
+
+We now remove the roundabouts which are far outside of available tiles. These are mostly roundabouts in neighboring France, which have been mislabelled as being in Switzerland, or were in the agglomeration zones of Swiss cities but are not of interest and also not covered in the older Orthofotos. This reduces the amount of roundabouts by only 100:
+
+```{r}
+kachel_edited = subset(kachel, X1n > -0.1)
+kachel_edited = subset(kachel_edited, X1a > -0.1)
+kachel_edited = subset(kachel_edited, X2n < 1.1)
+kachel_edited = subset(kachel_edited, X2a < 1.1)
+kachel_edited = subset(kachel_edited, Y1n < 1.1)
+kachel_edited = subset(kachel_edited, Y1a < 1.1)
+kachel_edited = subset(kachel_edited, Y2n > -0.1)
+kachel_edited = subset(kachel_edited, Y2a > -0.1)
+```
+
+Then, those which are slightly outside the orthofoto are corrected such that the edge of the tile aligns with the edge of the orthofoto:
+
+```{r}
+kachel_edited$shift = 0
+
+for (x in 1:nrow(kachel_edited)) {
+  if (kachel_edited$X1n[x] < 0) {
+    kachel_edited$shift[x] = kachel_edited$X1n[x] * (-1) * 1000
+    kachel_edited$x1[x] = kachel_edited$x1[x] + kachel_edited$shift[x]
+    kachel_edited$x2[x] = kachel_edited$x2[x] + kachel_edited$shift[x]
+    kachel_edited$roundx1[x] = kachel_edited$roundx1[x] + kachel_edited$shift[x]
+    kachel_edited$roundx2[x] = kachel_edited$roundx2[x] + kachel_edited$shift[x]
+  } else if (kachel_edited$X2n[x] > 1) {
+    kachel_edited$shift[x] = (kachel_edited$X2n[x] - 1) * 1000
+    kachel_edited$x1[x] = kachel_edited$x1[x] - kachel_edited$shift[x]
+    kachel_edited$x2[x] = kachel_edited$x2[x] - kachel_edited$shift[x]
+    kachel_edited$roundx1[x] = kachel_edited$roundx1[x] - kachel_edited$shift[x]
+    kachel_edited$roundx2[x] = kachel_edited$roundx2[x] - kachel_edited$shift[x]
+  }
+  
+  if (kachel_edited$Y2n[x] < 0) {
+    kachel_edited$shift[x] = kachel_edited$Y2n[x] * (-1) * 1000
+    kachel_edited$y1[x] = kachel_edited$y1[x] + kachel_edited$shift[x]
+    kachel_edited$y2[x] = kachel_edited$y2[x] + kachel_edited$shift[x]
+    kachel_edited$roundy1[x] = kachel_edited$roundy1[x] + kachel_edited$shift[x]
+    kachel_edited$roundy2[x] = kachel_edited$roundy2[x] + kachel_edited$shift[x]
+  } else if (kachel_edited$Y1n[x] > 1) {
+    kachel_edited$shift[x] = (kachel_edited$Y1n[x] - 1) * 1000
+    kachel_edited$y1[x] = kachel_edited$y1[x] - kachel_edited$shift[x]
+    kachel_edited$y2[x] = kachel_edited$y2[x] - kachel_edited$shift[x]
+    kachel_edited$roundy1[x] = kachel_edited$roundy1[x] - kachel_edited$shift[x]
+    kachel_edited$roundy2[x] = kachel_edited$roundy2[x] - kachel_edited$shift[x]
+  }
+
+  if (kachel_edited$X1a[x] < 0) {
+    kachel_edited$shift[x] = kachel_edited$X1a[x] * (-1) * 4375
+    kachel_edited$x1[x] = kachel_edited$x1[x] + kachel_edited$shift[x]
+    kachel_edited$x2[x] = kachel_edited$x2[x] + kachel_edited$shift[x]
+    kachel_edited$roundx1[x] = kachel_edited$roundx1[x] + kachel_edited$shift[x]
+    kachel_edited$roundx2[x] = kachel_edited$roundx2[x] + kachel_edited$shift[x]
+  } else if (kachel_edited$X2a[x] > 1) {
+    kachel_edited$shift[x] = (kachel_edited$X2a[x] - 1) * 4375
+    kachel_edited$x1[x] = kachel_edited$x1[x] - kachel_edited$shift[x]
+    kachel_edited$x2[x] = kachel_edited$x2[x] - kachel_edited$shift[x]
+    kachel_edited$roundx1[x] = kachel_edited$roundx1[x] - kachel_edited$shift[x]
+    kachel_edited$roundx2[x] = kachel_edited$roundx2[x] - kachel_edited$shift[x]
+  }
+  
+  if (kachel_edited$Y2a[x] < 0) {
+    kachel_edited$shift[x] = kachel_edited$Y2a[x] * (-1) * 3000
+    kachel_edited$y1[x] = kachel_edited$y1[x] + kachel_edited$shift[x]
+    kachel_edited$y2[x] = kachel_edited$y2[x] + kachel_edited$shift[x]
+    kachel_edited$roundy1[x] = kachel_edited$roundy1[x] + kachel_edited$shift[x]
+    kachel_edited$roundy2[x] = kachel_edited$roundy2[x] + kachel_edited$shift[x]
+  } else if (kachel_edited$Y1a[x] > 1) {
+    kachel_edited$shift[x] = (kachel_edited$Y1a[x] - 1) * 3000
+    kachel_edited$y1[x] = kachel_edited$y1[x] - kachel_edited$shift[x]
+    kachel_edited$y2[x] = kachel_edited$y2[x] - kachel_edited$shift[x]
+    kachel_edited$roundy1[x] = kachel_edited$roundy1[x] - kachel_edited$shift[x]
+    kachel_edited$roundy2[x] = kachel_edited$roundy2[x] - kachel_edited$shift[x]}
+}
+```
+
+Updating the relative values:
+
+```{r}
+for (i in 1:nrow(kachel_edited)) {
+  for (x in 1:nrow(neue)) {
+    if (neue$tile_key[x] == kachel_edited$tile_key[i]) {
+      kachel_edited$X1n[i] = (kachel_edited$x1[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel_edited$X2n[i] = (kachel_edited$x2[i] - neue$x1[x]) / (neue$x2[x] - neue$x1[x])
+      kachel_edited$Y1n[i] = (kachel_edited$y1[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+      kachel_edited$Y2n[i] = (kachel_edited$y2[i] - neue$y2[x]) / (neue$y1[x] - neue$y2[x])
+    }
+  }
+}
+
+for (i in 1:nrow(kachel_edited)) {
+  for (x in 1:nrow(alte)) {
+    if (alte$tile_key[x] == kachel_edited$tile_keya[i]) {
+      kachel_edited$X1a[i] = (kachel_edited$x1[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel_edited$X2a[i] = (kachel_edited$x2[i] - alte$x1[x]) / (alte$x2[x] - alte$x1[x])
+      kachel_edited$Y1a[i] = (kachel_edited$y1[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+      kachel_edited$Y2a[i] = (kachel_edited$y2[i] - alte$y2[x]) / (alte$y1[x] - alte$y2[x])
+    }
+  }
+}
+
+kachel_edited$bbx1 = (kachel_edited$roundx1 - kachel_edited$x1) / (kachel_edited$x2 - kachel_edited$x1)
+kachel_edited$bbx2 = (kachel_edited$roundx2 - kachel_edited$x1) / (kachel_edited$x2 - kachel_edited$x1)
+kachel_edited$bby1 = (kachel_edited$roundy1 - kachel_edited$y2) / (kachel_edited$y1 - kachel_edited$y2)
+kachel_edited$bby2 = (kachel_edited$roundy2 - kachel_edited$y2) / (kachel_edited$y1 - kachel_edited$y2)
+```
+
+Now, we create the training, validation, and testing datasets. This is done with random numbers. It is then checked that the datasets appear to be representative by comparing the ratios of examples taken from each region of Switzerland. In the first step, the regions are defined and appended to the kachel_edited dataframe.
+
+```{r}
+#Adding centers again
+kachel_edited$xc = (kachel_edited$x2 + kachel_edited$x1)/2
+kachel_edited$yc = (kachel_edited$y1 + kachel_edited$y2)/2
+
+totalgenfersee = 0
+totalmittelland = 0
+totalnordwestschweiz = 0
+totalzurich = 0
+totalostschweiz = 0
+totalzentralschweiz = 0
+totaltessin = 0
+  
+for (q in 1:nrow(kachel_edited)) {
+
+  #Defining the regions
+  if ((kachel_edited$xc[q] > 2554375 && kachel_edited$xc[q] < 2672500 && kachel_edited$yc[q] > 1077000 && kachel_edited$yc[q] < 1152000) ||
+    (kachel_edited$xc[q] > 2484375 && kachel_edited$xc[q] < 2554375 && kachel_edited$yc[q] > 1098000 && kachel_edited$yc[q] < 1194000)) {
+      kachel_edited$region[q] = 1
+      totalgenfersee = totalgenfersee + 1
+  
+    } else if (
+    (kachel_edited$xc[q] > 2554375 && kachel_edited$xc[q] < 2672500 && kachel_edited$yc[q] > 1152000 && kachel_edited$yc[q] < 1182000) ||
+    (kachel_edited$xc[q] > 2554375 && kachel_edited$xc[q] < 2633125 && kachel_edited$yc[q] > 1152000 && kachel_edited$yc[q] < 1251000) ||
+    (kachel_edited$xc[q] > 2519375 && kachel_edited$xc[q] < 2589375 && kachel_edited$yc[q] > 1194000 && kachel_edited$yc[q] < 1263000) ) {
+      kachel_edited$region[q] = 2
+      totalmittelland = totalmittelland + 1
+      
+  } else if (
+    (kachel_edited$xc[q] > 2589375 && kachel_edited$xc[q] < 2633125 && kachel_edited$yc[q] > 1251000 && kachel_edited$yc[q] < 1275000) ||
+    (kachel_edited$xc[q] > 2633125 && kachel_edited$xc[q] < 2672500 && kachel_edited$yc[q] > 1230000 && kachel_edited$yc[q] < 1275000)) {
+      kachel_edited$region[q] = 3
+      totalnordwestschweiz = totalnordwestschweiz + 1
+      
+  } else if (
+    (kachel_edited$xc[q] > 2672500 && kachel_edited$xc[q] < 2707500 && kachel_edited$yc[q] > 1230000 && kachel_edited$yc[q] < 1275000)) {
+      kachel_edited$region[q] = 4
+      totalzurich = totalzurich + 1
+    
+  } else if (
+    (kachel_edited$xc[q] > 2672500 && kachel_edited$xc[q] < 2707500 && kachel_edited$yc[q] > 1275000 && kachel_edited$yc[q] < 1296000) ||
+    (kachel_edited$xc[q] > 2707500 && kachel_edited$xc[q] < 2834375 && kachel_edited$yc[q] > 1158000 && kachel_edited$yc[q] < 1296000) ||
+    (kachel_edited$xc[q] > 2729375 && kachel_edited$xc[q] < 2834375 && kachel_edited$yc[q] > 1110000 && kachel_edited$yc[q] < 1182000) ) {
+      kachel_edited$region[q] = 5
+      totalostschweiz = totalostschweiz + 1
+    
+  } else if (
+    (kachel_edited$xc[q] > 2633125 && kachel_edited$xc[q] < 2707500 && kachel_edited$yc[q] > 1182000 && kachel_edited$yc[q] < 1230000) ||
+    (kachel_edited$xc[q] > 2672500 && kachel_edited$xc[q] < 2707500 && kachel_edited$yc[q] > 1158000 && kachel_edited$yc[q] < 1158000)) {
+      kachel_edited$region[q] = 6
+      totalzentralschweiz = totalzentralschweiz + 1
+      
+  } else if (
+    (kachel_edited$xc[q] > 2672500 && kachel_edited$xc[q] < 2729375 && kachel_edited$yc[q] > 1074000 && kachel_edited$yc[q] < 1158000)) {
+      kachel_edited$region[q] = 7
+      totaltessin = totaltessin + 1
+  }
+}
+```
+
+
+
+```{r}
+nruns = 300
+bestdifference = data.frame(matrix(NA, ncol=1))
+for (t in 1:nruns) {
+  
+  for (x in 1:nrow(kachel_edited)){
+    kachel_edited$sample[x] = sample(1:100, 1, replace = TRUE)
+  }
+
+  genfersee = subset(kachel_edited, region == 1)
+  mittelland = subset(kachel_edited, region == 2)
+  nordwestschweiz = subset(kachel_edited, region == 3)
+  zurich = subset(kachel_edited, region == 4)
+  ostschweiz = subset(kachel_edited, region == 5)
+  zentralschweiz = subset(kachel_edited, region == 6)
+  tessin = subset(kachel_edited, region == 7)
+
+  region1_train = subset(genfersee, sample <= 70)
+  region2_train = subset(mittelland, sample <= 70)
+  region3_train = subset(nordwestschweiz, sample <= 70)
+  region4_train = subset(zurich, sample <= 70)
+  region5_train = subset(ostschweiz, sample <= 70)
+  region6_train = subset(zentralschweiz, sample <= 70)
+  region7_train = subset(tessin, sample <= 70)
+
+  region1_notrain = subset(genfersee, sample > 70)
+  region2_notrain = subset(mittelland, sample > 70)
+  region3_notrain = subset(nordwestschweiz, sample > 70)
+  region4_notrain = subset(zurich, sample > 70)
+  region5_notrain = subset(ostschweiz, sample > 70)
+  region6_notrain = subset(zentralschweiz, sample > 70)
+  region7_notrain = subset(tessin, sample > 70)
+
+  region1_val = subset(region1_notrain, sample < 85)
+  region2_val = subset(region2_notrain, sample < 85)
+  region3_val = subset(region3_notrain, sample < 85)
+  region4_val = subset(region4_notrain, sample < 85)
+  region5_val = subset(region5_notrain, sample < 85)
+  region6_val = subset(region6_notrain, sample < 85)
+  region7_val = subset(region7_notrain, sample < 85)
+
+  region1_test = subset(region1_notrain, sample >= 85)
+  region2_test = subset(region2_notrain, sample >= 85)
+  region3_test = subset(region3_notrain, sample >= 85)
+  region4_test = subset(region4_notrain, sample >= 85)
+  region5_test = subset(region5_notrain, sample >= 85)
+  region6_test = subset(region6_notrain, sample >= 85)
+  region7_test = subset(region7_notrain, sample >= 85)
+
+  rm(region1_notrain, region2_notrain, region3_notrain, region4_notrain, region5_notrain, region6_notrain, region7_notrain)
+  
+  difregion1 = abs((nrow(region1_train) / totalgenfersee - 0.7)) + 
+    abs((nrow(region1_val) / totalgenfersee - 0.15)) + 
+    abs((nrow(region1_test) / totalgenfersee - 0.15))
+  
+  difregion2 = abs((nrow(region2_train) / totalmittelland - 0.7)) + 
+    abs((nrow(region2_val) / totalmittelland - 0.15)) + 
+    abs((nrow(region2_test) / totalmittelland - 0.15))
+  
+  difregion3 = abs((nrow(region3_train) / totalnordwestschweiz - 0.7)) + 
+    abs((nrow(region3_val) / totalnordwestschweiz - 0.15)) + 
+    abs((nrow(region3_test) / totalnordwestschweiz - 0.15))
+  
+  difregion4 = abs((nrow(region4_train) / totalzurich - 0.7)) + 
+    abs((nrow(region4_val) / totalzurich - 0.15)) + 
+    abs((nrow(region4_test) / totalzurich - 0.15))
+  
+  difregion5 = abs((nrow(region5_train) / totalostschweiz - 0.7)) + 
+    abs((nrow(region5_val) / totalostschweiz - 0.15)) + 
+    abs((nrow(region5_test) / totalostschweiz - 0.15))
+  
+  difregion6 = abs((nrow(region6_train) / totalzentralschweiz - 0.7)) + 
+    abs((nrow(region6_val) / totalzentralschweiz - 0.15)) + 
+    abs((nrow(region6_test) / totalzentralschweiz - 0.15))
+  
+  difregion7 = abs((nrow(region7_train) / totaltessin - 0.7)) + 
+    abs((nrow(region7_val) / totaltessin - 0.15)) + 
+    abs((nrow(region7_test) / totaltessin - 0.15))
+  
+  totaldif = sum(difregion1, difregion2, difregion3, difregion4, difregion5, difregion6, difregion7)
+  
+  if (t == 1) {
+    bestdif = totaldif
+  } else if (bestdif > totaldif) {
+    bestdif = totaldif
+    final_train = rbind(region1_train, region2_train, region3_train, region4_train, region5_train, region6_train, region7_train)
+    final_val = rbind(region1_val, region2_val, region3_val, region4_val, region5_val, region6_val, region7_val)
+    final_test = rbind(region1_test, region2_test, region3_test, region4_test, region5_test, region6_test, region7_test)
+    print(t)
+    print(bestdif)
+    bestdifference[1,] = difregion1
+    bestdifference[2,] = difregion2
+    bestdifference[3,] = difregion3
+    bestdifference[4,] = difregion4
+    bestdifference[5,] = difregion5
+    bestdifference[6,] = difregion6
+    bestdifference[7,] = difregion7
+  }
+}
+
+rm(region1_test, region1_val, region1_train, region2_train, region2_val, region2_test, region3_train, region3_val, region3_test, region4_train, region4_val, region4_test, region5_train, region5_val, region5_test, region6_train, region6_val, region6_test, region7_train, region7_val, region7_test)
+
+rm(genfersee, mittelland, nordwestschweiz, zurich, ostschweiz, zentralschweiz, tessin)
+```
+
+
+
+Finally, we split the large table of data into single tables, to prepare it for printing into text files.
+
+```{r}
+#kachel_neu = kachel_edited[,5:10]
+#kachel_neu = kachel_neu[,-2]
+
+#kachel_alt = kachel_edited[,6:14]
+#kachel_alt = kachel_alt[,-2:-5]
+
+final_train_neu = final_train[,5:31]
+final_train_neu = final_train_neu[,-2:-10]
+final_train_neu = final_train_neu[,-6:-14]
+
+final_train_alt = final_train[,6:31]
+final_train_alt = final_train_alt[,-2:-13]
+final_train_alt = final_train_alt[,-6:-10]
+
+
+final_val_neu = final_val[,5:31]
+final_val_neu = final_val_neu[,-2:-10]
+final_val_neu = final_val_neu[,-6:-14]
+
+final_val_alt = final_val[,6:31]
+final_val_alt = final_val_alt[,-2:-13]
+final_val_alt = final_val_alt[,-6:-10]
+
+
+final_test_neu = final_test[,5:31]
+final_test_neu = final_test_neu[,-2:-10]
+final_test_neu = final_test_neu[,-6:-14]
+
+final_test_alt = final_test[,6:31]
+final_test_alt = final_test_alt[,-2:-13]
+final_test_alt = final_test_alt[,-6:-10]
+```
+
+Now, we print the tables into written textfiles:
+
+```{r}
+split_list = split(final_train_neu, final_train_neu$tile_key)
+
+for (key in names(split_list)) {
+  sub_list = split_list[[key]]
+  
+  sub_list$tile_key = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/train/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list = split(final_train_alt, final_train_alt$tile_keya)
+
+for (key in names(split_list)) {
+  sub_list <- split_list[[key]]
+  
+  sub_list$tile_keya = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/train/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list = split(final_val_neu, final_val_neu$tile_key)
+
+for (key in names(split_list)) {
+  sub_list = split_list[[key]]
+  
+  sub_list$tile_key = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/val/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list = split(final_val_alt, final_val_alt$tile_keya)
+
+for (key in names(split_list)) {
+  sub_list <- split_list[[key]]
+  
+  sub_list$tile_keya = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/val/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list = split(final_test_neu, final_test_neu$tile_key)
+
+for (key in names(split_list)) {
+  sub_list = split_list[[key]]
+  
+  sub_list$tile_key = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/test/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+
+split_list = split(final_test_alt, final_test_alt$tile_keya)
+
+for (key in names(split_list)) {
+  sub_list <- split_list[[key]]
+  
+  sub_list$tile_keya = 1
+  
+  write.table(
+    sub_list,
+    file = paste0("C:/Users/timst/Thesis_Scripts/Preprocessing/labels/test/", key, ".txt"),
+    sep = "\t",
+    row.names = FALSE,
+    col.names = FALSE,
+    quote = FALSE
+  )
+}
+```
+
